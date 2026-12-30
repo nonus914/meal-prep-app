@@ -5,25 +5,19 @@ import {
   Minus,
   Plus,
   Search,
-  Sparkles,
   RotateCcw,
   Check,
+  ArrowRight,
+  X,
+  Bookmark,
+  Save,
+  Trash2,
 } from "lucide-react";
+import VoiceNoteButton from "./VoiceNoteButton.jsx";
+import { parseVoicePreferences } from "../api.js";
 
 const DAYS = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"];
 const MEAL_TYPES = ["Petit-déjeuner", "Déjeuner", "Dîner"];
-
-const DIET_OPTIONS = [
-  { id: "halal", label: "Halal" },
-  { id: "vegetarien", label: "Végétarien" },
-  { id: "vegan", label: "Végan" },
-  { id: "pescetarien", label: "Pescétarien" },
-  { id: "sans_gluten", label: "Sans gluten" },
-  { id: "sans_lactose", label: "Sans lactose" },
-  { id: "sans_porc", label: "Sans porc" },
-  { id: "sans_poisson", label: "Sans poisson" },
-  { id: "low_carb", label: "Low-carb" },
-];
 
 const AISLES = [
   "Tous",
@@ -40,8 +34,8 @@ function FoodThumbnail({ src, alt, isDisliked }) {
   if (!src || failed) {
     return (
       <div
-        className={`flex h-14 w-14 items-center justify-center rounded-full bg-[#F3F1EB] text-sm font-bold text-[#71717A] ${
-          isDisliked ? "opacity-50 grayscale" : ""
+        className={`flex h-12 w-12 items-center justify-center rounded-xl bg-[#EFECE5] text-xs font-medium text-[#6B6860] ${
+          isDisliked ? "opacity-40 grayscale" : ""
         }`}
       >
         {alt.slice(0, 2).toUpperCase()}
@@ -55,8 +49,8 @@ function FoodThumbnail({ src, alt, isDisliked }) {
       alt={alt}
       loading="lazy"
       onError={() => setFailed(true)}
-      className={`h-14 w-14 rounded-full object-cover ring-1 ring-[#ECEAE4] transition ${
-        isDisliked ? "opacity-45 grayscale" : ""
+      className={`h-12 w-12 rounded-xl bg-[#EFECE5] object-cover transition-opacity duration-150 ${
+        isDisliked ? "opacity-40 grayscale" : ""
       }`}
     />
   );
@@ -69,12 +63,25 @@ export default function ConfigScreen({
   ingredients,
   foodPrefs,
   setFoodPrefs,
+  profiles = [],
+  activeProfileId,
+  onSelectProfile,
+  onSaveNewProfile,
+  onUpdateProfile,
+  onDeleteProfile,
+  profileBusy = false,
+  favorites = [],
+  preselectedFavoriteIds = [],
+  onTogglePreselectFavorite,
   onGenerate,
   isGenerating,
   error,
 }) {
   const [foodSearch, setFoodSearch] = useState("");
   const [aisleFilter, setAisleFilter] = useState("Tous");
+  const [isNamingProfile, setIsNamingProfile] = useState(false);
+  const [newProfileName, setNewProfileName] = useState("");
+  const [voiceSummary, setVoiceSummary] = useState(null);
 
   const hasSlot = (day, mealType) =>
     config.meal_slots.some((s) => s.day === day && s.meal_type === mealType);
@@ -126,16 +133,6 @@ export default function ConfigScreen({
     }
   };
 
-  const toggleDiet = (dietId) => {
-    setConfig((prev) => {
-      const exists = prev.diets.includes(dietId);
-      return {
-        ...prev,
-        diets: exists ? prev.diets.filter((d) => d !== dietId) : [...prev.diets, dietId],
-      };
-    });
-  };
-
   const cycleFoodPref = (name) => {
     setFoodPrefs((prev) => {
       const current = prev[name];
@@ -147,21 +144,97 @@ export default function ConfigScreen({
     });
   };
 
+  const setCustomPref = (rawName, state) => {
+    const clean = rawName.trim();
+    if (!clean) return;
+    setFoodPrefs((prev) => {
+      const next = { ...prev };
+      const existingKey = Object.keys(next).find(
+        (k) => k.toLowerCase() === clean.toLowerCase()
+      );
+      if (existingKey) {
+        next[existingKey] = state;
+      } else {
+        next[clean] = state;
+      }
+      return next;
+    });
+    setFoodSearch("");
+  };
+
+  const removePref = (name) => {
+    setFoodPrefs((prev) => {
+      const next = { ...prev };
+      delete next[name];
+      return next;
+    });
+  };
+
+  const handleVoicePreferences = async (audioBlob, filename) => {
+    const res = await parseVoicePreferences(audioBlob, filename);
+    const normalizeExact = (val) =>
+      String(val || "")
+        .trim()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase();
+
+    const catalogMap = new Map(
+      ingredients.map((ing) => [normalizeExact(ing.name), ing.name])
+    );
+
+    const resolveExactOrVerbatim = (raw) => {
+      const clean = String(raw || "").trim();
+      if (!clean) return "";
+      return catalogMap.get(normalizeExact(clean)) || clean;
+    };
+
+    const nextLikes = (res.likes || []).map(resolveExactOrVerbatim).filter(Boolean);
+    const nextDislikes = (res.dislikes || []).map(resolveExactOrVerbatim).filter(Boolean);
+
+    setFoodPrefs((prev) => {
+      const next = { ...prev };
+      const deleteNormalized = (target) => {
+        const targetKey = normalizeExact(target);
+        for (const key of Object.keys(next)) {
+          if (normalizeExact(key) === targetKey) {
+            delete next[key];
+          }
+        }
+      };
+      for (const name of nextLikes) {
+        deleteNormalized(name);
+        next[name] = "like";
+      }
+      for (const name of nextDislikes) {
+        deleteNormalized(name);
+        next[name] = "dislike";
+      }
+      return next;
+    });
+
+    setVoiceSummary({
+      transcript: res.transcript || "",
+      likesCount: nextLikes.length,
+      dislikesCount: nextDislikes.length,
+    });
+  };
+
   const filteredIngredients = useMemo(() => {
     const q = foodSearch.trim().toLowerCase();
     return ingredients.filter((ing) => {
       const matchAisle = aisleFilter === "Tous" || ing.aisle === aisleFilter;
       const matchSearch = !q || ing.name.toLowerCase().includes(q);
-      const matchDiet = config.diets.every((d) => {
-        const flag = `is_${d}`;
-        return ing[flag] !== false;
-      });
-      return matchAisle && matchSearch && matchDiet;
+      return matchAisle && matchSearch;
     });
-  }, [ingredients, aisleFilter, foodSearch, config.diets]);
+  }, [ingredients, aisleFilter, foodSearch]);
 
-  const likedCount = Object.values(foodPrefs).filter((v) => v === "like").length;
-  const dislikedCount = Object.values(foodPrefs).filter((v) => v === "dislike").length;
+  const likedItems = Object.entries(foodPrefs)
+    .filter(([, v]) => v === "like")
+    .map(([k]) => k);
+  const dislikedItems = Object.entries(foodPrefs)
+    .filter(([, v]) => v === "dislike")
+    .map(([k]) => k);
 
   const numericBudget = Number(config.weekly_budget) || 0;
   const distinctDays = Math.max(1, new Set(config.meal_slots.map((s) => s.day)).size || 7);
@@ -176,360 +249,522 @@ export default function ConfigScreen({
 
   const totalSlots = config.meal_slots.length || 14;
   const targetRecipeCount = Math.min(24, Math.max(20, totalSlots + 6));
+  const trimmedSearch = foodSearch.trim();
 
   return (
-    <div className="space-y-8 pb-28 md:pb-14">
-      {/* Editorial Header */}
-      <div className="space-y-1.5">
-        <p className="text-xs font-semibold uppercase tracking-widest text-[#1B4332]">
-          Planification hebdomadaire
-        </p>
-        <h1 className="text-2xl font-extrabold tracking-tight text-[#18181B] sm:text-3xl">
-          Compose ta semaine sur mesure
-        </h1>
-        <p className="max-w-2xl text-sm text-[#71717A]">
-          Ajuste ton budget, tes objectifs nutritionnels et tes envies visuelles. Nous générons un
-          vivier de {targetRecipeCount} recettes calibrées au gramme près.
-        </p>
+    <div className="space-y-12">
+      {/* Discrete Profiles Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E4E0D8] pb-4">
+        <div className="flex items-center gap-2.5">
+          <Bookmark className="h-4 w-4 text-[#6B6860]" strokeWidth={1.5} />
+          <select
+            value={activeProfileId || ""}
+            onChange={(e) => onSelectProfile?.(e.target.value ? Number(e.target.value) : null)}
+            disabled={profileBusy}
+            aria-label="Profil sauvegardé"
+            className="h-8 rounded-lg border border-[#E4E0D8] bg-[#FFFFFF] px-3 text-xs font-medium text-[#141413] focus:border-[#1F3A2E] focus:outline-none"
+          >
+            <option value="">Dernière configuration</option>
+            {profiles.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {isNamingProfile ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!newProfileName.trim()) return;
+                onSaveNewProfile?.(newProfileName.trim());
+                setNewProfileName("");
+                setIsNamingProfile(false);
+              }}
+              className="flex items-center gap-2"
+            >
+              <input
+                type="text"
+                value={newProfileName}
+                onChange={(e) => setNewProfileName(e.target.value)}
+                placeholder="Nom du profil"
+                autoFocus
+                className="h-8 w-36 rounded-lg border border-[#E4E0D8] bg-[#FFFFFF] px-2.5 text-xs text-[#141413] placeholder:text-[#6B6860] focus:border-[#1F3A2E] focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={profileBusy || !newProfileName.trim()}
+                aria-label="Enregistrer le profil"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#1F3A2E] px-3 text-xs font-medium text-[#F7F5F0] disabled:opacity-40"
+              >
+                <Check className="h-3.5 w-3.5" strokeWidth={1.5} />
+                <span>Enregistrer</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsNamingProfile(false);
+                  setNewProfileName("");
+                }}
+                aria-label="Annuler"
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-[#6B6860] hover:bg-[#EFECE5]"
+              >
+                <X className="h-3.5 w-3.5" strokeWidth={1.5} />
+              </button>
+            </form>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => setIsNamingProfile(true)}
+                disabled={profileBusy}
+                title="Enregistrer comme nouveau profil"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#E4E0D8] bg-[#FFFFFF] px-3 text-xs font-medium text-[#141413] transition-colors duration-150 hover:border-[#141413]/30"
+              >
+                <Save className="h-3.5 w-3.5 text-[#6B6860]" strokeWidth={1.5} />
+                <span>Nouveau profil</span>
+              </button>
+              {activeProfileId && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateProfile?.()}
+                    disabled={profileBusy}
+                    title="Mettre à jour ce profil"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#1F3A2E]/10 px-3 text-xs font-medium text-[#1F3A2E] transition-colors duration-150 hover:bg-[#1F3A2E]/15"
+                  >
+                    <Check className="h-3.5 w-3.5" strokeWidth={1.5} />
+                    <span>Mettre à jour</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDeleteProfile?.()}
+                    disabled={profileBusy}
+                    aria-label="Supprimer le profil"
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-[#6B6860] transition-colors duration-150 hover:bg-[#EFECE5] hover:text-[#B43E2F]"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  </button>
+                </>
+              )}
+            </>
+          )}
+        </div>
       </div>
 
+      {/* Editorial Hero */}
+      <header className="space-y-3">
+        <h1 className="font-serif text-4xl font-medium tracking-[-0.02em] text-[#141413] md:text-5xl">
+          Composer la semaine
+        </h1>
+        <p className="max-w-xl text-sm leading-relaxed text-[#6B6860]">
+          Définissez votre enseigne, votre budget et vos préférences. Le carnet de{" "}
+          {targetRecipeCount} recettes est calibré au gramme près selon les valeurs Ciqual.
+        </p>
+      </header>
+
       {error && (
-        <div className="rounded-2xl border border-[#DC2626]/25 bg-[#FEF2F2] p-4 text-sm font-medium text-[#DC2626]">
+        <div className="border-l-2 border-[#B43E2F] pl-4 text-sm font-medium text-[#B43E2F]">
           {error}
         </div>
       )}
 
-      {/* 1. Enseigne */}
-      <section className="rounded-2xl border border-[#ECEAE4] bg-white p-5 shadow-sm sm:p-6">
-        <div className="mb-4 flex items-baseline justify-between">
-          <h2 className="text-base font-bold text-[#18181B]">Enseigne favorite</h2>
-          <span className="text-xs text-[#71717A]">Prix ajustés selon le magasin</span>
-        </div>
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-          {stores.map((s) => {
-            const active = config.store === s.name;
-            const diffPct = Math.round((s.price_multiplier - 1) * 100);
-            const badge =
-              diffPct === 0 ? "Std" : diffPct > 0 ? `+${diffPct}%` : `${diffPct}%`;
-            return (
-              <button
-                key={s.name}
-                type="button"
-                onClick={() => setConfig((prev) => ({ ...prev, store: s.name }))}
-                className={`flex items-center justify-between rounded-2xl border px-4 py-3 text-left transition ${
-                  active
-                    ? "border-[#1B4332] bg-[#EDF4F0]/60 text-[#18181B] shadow-sm"
-                    : "border-[#ECEAE4] bg-white text-[#18181B] hover:border-[#D6D3CB]"
-                }`}
-              >
-                <span className={`text-sm ${active ? "font-bold" : "font-medium"}`}>
-                  {s.name}
-                </span>
-                <span
-                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                    active
-                      ? "bg-[#1B4332] text-white"
-                      : "bg-[#F4F3EE] text-[#71717A]"
-                  }`}
-                >
-                  {badge}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </section>
+      {/* 2-Column Editorial Parameters Layout */}
+      <div className="grid grid-cols-1 gap-10 border-t border-[#E4E0D8] pt-10 md:grid-cols-2 md:gap-12">
+        {/* Left Column: Store, Budget, Persons */}
+        <div className="space-y-10">
+          {/* Enseigne */}
+          <section className="space-y-4">
+            <div className="flex items-baseline justify-between">
+              <h2 className="font-serif text-xl font-medium tracking-[-0.02em] text-[#141413]">
+                Enseigne
+              </h2>
+              <span className="text-xs text-[#6B6860]">Indice prix magasin</span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {stores.map((s) => {
+                const active = config.store === s.name;
+                const diffPct = Math.round((s.price_multiplier - 1) * 100);
+                const badge =
+                  diffPct === 0 ? "0%" : diffPct > 0 ? `+${diffPct}%` : `${diffPct}%`;
+                return (
+                  <button
+                    key={s.name}
+                    type="button"
+                    onClick={() => setConfig((prev) => ({ ...prev, store: s.name }))}
+                    className={`inline-flex items-center gap-2 rounded-full border px-4 py-2 text-xs font-medium transition-colors duration-150 ${
+                      active
+                        ? "border-[#1F3A2E] bg-[#1F3A2E] text-[#F7F5F0]"
+                        : "border-[#E4E0D8] bg-[#FFFFFF] text-[#141413] hover:border-[#6B6860]"
+                    }`}
+                  >
+                    <span>{s.name}</span>
+                    <span
+                      className={`tabular-nums ${
+                        active ? "text-[#F7F5F0]/75" : "text-[#6B6860]"
+                      }`}
+                    >
+                      {badge}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
 
-      {/* 2. Personnes & Budget */}
-      <section className="grid grid-cols-1 gap-5 sm:grid-cols-2">
-        <div className="rounded-2xl border border-[#ECEAE4] bg-white p-5 shadow-sm sm:p-6">
-          <h2 className="text-base font-bold text-[#18181B]">Nombre de personnes</h2>
-          <p className="mt-0.5 text-xs text-[#71717A]">
-            Les quantités et la liste de courses s'adaptent automatiquement.
-          </p>
+          <hr className="border-[#E4E0D8]" />
 
-          <div className="mt-5 flex items-center justify-between rounded-2xl border border-[#ECEAE4] bg-[#FAF9F6] px-4 py-3">
-            <button
-              type="button"
-              onClick={() => handlePersonsChange(config.persons - 1)}
-              disabled={config.persons <= 1}
-              aria-label="Retirer une personne"
-              className="flex h-10 w-10 items-center justify-center rounded-full border border-[#ECEAE4] bg-white text-[#18181B] shadow-sm transition hover:border-[#1B4332] disabled:opacity-40"
-            >
-              <Minus className="h-4 w-4" />
-            </button>
-
-            <div className="text-center">
-              <span className="text-2xl font-extrabold text-[#18181B]">{config.persons}</span>
-              <span className="ml-1.5 text-sm font-medium text-[#71717A]">
-                {config.persons > 1 ? "personnes" : "personne"}
-              </span>
+          {/* Budget */}
+          <section className="space-y-5">
+            <div className="flex items-end justify-between gap-4">
+              <div>
+                <h2 className="font-serif text-xl font-medium tracking-[-0.02em] text-[#141413]">
+                  Budget semaine
+                </h2>
+                <p className="mt-1 text-xs tabular-nums text-[#6B6860]">
+                  Soit {costPerPersonPerDay.toFixed(2).replace(".", ",")} € / pers / jour
+                </p>
+              </div>
+              <div className="flex items-baseline gap-1 border-b border-[#E4E0D8] pb-1 focus-within:border-[#1F3A2E]">
+                <input
+                  type="number"
+                  min={10}
+                  max={600}
+                  value={config.weekly_budget}
+                  onChange={(e) => handleBudgetInput(e.target.value)}
+                  onBlur={() => {
+                    if (!config.weekly_budget || Number(config.weekly_budget) < 20) {
+                      setConfig((prev) => ({ ...prev, weekly_budget: 20 }));
+                    }
+                  }}
+                  className="w-20 bg-transparent text-right font-serif text-3xl font-medium tabular-nums tracking-[-0.02em] text-[#141413] focus:outline-none"
+                />
+                <span className="font-serif text-xl text-[#6B6860]">€</span>
+              </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => handlePersonsChange(config.persons + 1)}
-              disabled={config.persons >= 8}
-              aria-label="Ajouter une personne"
-              className="flex h-10 w-10 items-center justify-center rounded-full border border-[#ECEAE4] bg-white text-[#18181B] shadow-sm transition hover:border-[#1B4332] disabled:opacity-40"
-            >
-              <Plus className="h-4 w-4" />
-            </button>
-          </div>
-        </div>
-
-        <div className="rounded-2xl border border-[#ECEAE4] bg-white p-5 shadow-sm sm:p-6">
-          <div className="flex items-start justify-between gap-3">
             <div>
-              <h2 className="text-base font-bold text-[#18181B]">Budget semaine</h2>
-              <p className="mt-0.5 text-xs text-[#71717A]">
-                Soit{" "}
-                <span className="font-semibold text-[#1B4332]">
-                  {costPerPersonPerDay.toFixed(2).replace(".", ",")} €
-                </span>{" "}
-                / pers. / jour
+              <input
+                type="range"
+                min={20}
+                max={300}
+                step={5}
+                value={Math.min(300, Math.max(20, numericBudget || 20))}
+                onChange={(e) =>
+                  setConfig((prev) => ({ ...prev, weekly_budget: Number(e.target.value) }))
+                }
+                className="editorial-range"
+              />
+              <div className="mt-2 flex justify-between text-[11px] tabular-nums text-[#6B6860]">
+                <span>20 €</span>
+                <span>150 €</span>
+                <span>300 €</span>
+              </div>
+            </div>
+          </section>
+
+          <hr className="border-[#E4E0D8]" />
+
+          {/* Personnes */}
+          <section className="flex items-center justify-between gap-4">
+            <div>
+              <h2 className="font-serif text-xl font-medium tracking-[-0.02em] text-[#141413]">
+                Foyer
+              </h2>
+              <p className="mt-1 text-xs text-[#6B6860]">
+                Quantités ajustées par personne
               </p>
             </div>
 
-            <div className="flex items-center rounded-xl border border-[#ECEAE4] bg-[#FAF9F6] px-3 py-1.5 focus-within:border-[#1B4332]">
-              <input
-                type="number"
-                min={10}
-                max={600}
-                value={config.weekly_budget}
-                onChange={(e) => handleBudgetInput(e.target.value)}
-                onBlur={() => {
-                  if (!config.weekly_budget || Number(config.weekly_budget) < 20) {
-                    setConfig((prev) => ({ ...prev, weekly_budget: 20 }));
-                  }
-                }}
-                className="w-16 bg-transparent text-right text-lg font-extrabold text-[#18181B] focus:outline-none"
-              />
-              <span className="ml-1 text-sm font-bold text-[#71717A]">€</span>
+            <div className="inline-flex items-center gap-3 rounded-full border border-[#E4E0D8] bg-[#FFFFFF] px-2 py-1">
+              <button
+                type="button"
+                onClick={() => handlePersonsChange(config.persons - 1)}
+                disabled={config.persons <= 1}
+                aria-label="Retirer une personne"
+                className="flex h-8 w-8 items-center justify-center rounded-full text-[#141413] transition-colors duration-150 hover:bg-[#EFECE5] disabled:opacity-35"
+              >
+                <Minus className="h-3.5 w-3.5" strokeWidth={1.5} />
+              </button>
+              <span className="min-w-[4rem] text-center text-sm font-medium tabular-nums text-[#141413]">
+                {config.persons} {config.persons > 1 ? "pers." : "pers."}
+              </span>
+              <button
+                type="button"
+                onClick={() => handlePersonsChange(config.persons + 1)}
+                disabled={config.persons >= 8}
+                aria-label="Ajouter une personne"
+                className="flex h-8 w-8 items-center justify-center rounded-full text-[#141413] transition-colors duration-150 hover:bg-[#EFECE5] disabled:opacity-35"
+              >
+                <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />
+              </button>
             </div>
-          </div>
-
-          <div className="mt-5">
-            <input
-              type="range"
-              min={20}
-              max={300}
-              step={5}
-              value={Math.min(300, Math.max(20, numericBudget || 20))}
-              onChange={(e) =>
-                setConfig((prev) => ({ ...prev, weekly_budget: Number(e.target.value) }))
-              }
-              className="editorial-range"
-            />
-            <div className="mt-2 flex justify-between text-[11px] font-medium text-[#71717A]">
-              <span>20 €</span>
-              <span>150 €</span>
-              <span>300 €</span>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* 3. Grille des repas */}
-      <section className="rounded-2xl border border-[#ECEAE4] bg-white p-5 shadow-sm sm:p-6">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-base font-bold text-[#18181B]">
-              Planning des repas ({config.meal_slots.length} créneaux)
-            </h2>
-            <p className="text-xs text-[#71717A]">
-              Cible calculée : ~{targetKcalPerMeal} kcal &amp; {targetProtPerMeal}g prot. / repas
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            <button
-              type="button"
-              onClick={() => applyPreset("dej_din")}
-              className="rounded-full border border-[#ECEAE4] bg-[#FAF9F6] px-3 py-1 text-xs font-semibold text-[#18181B] hover:border-[#1B4332]"
-            >
-              Déj + Dîner (14)
-            </button>
-            <button
-              type="button"
-              onClick={() => applyPreset("full")}
-              className="rounded-full border border-[#ECEAE4] bg-[#FAF9F6] px-3 py-1 text-xs font-semibold text-[#18181B] hover:border-[#1B4332]"
-            >
-              Complet (21)
-            </button>
-            <button
-              type="button"
-              onClick={() => applyPreset("lunches")}
-              className="rounded-full border border-[#ECEAE4] bg-[#FAF9F6] px-3 py-1 text-xs font-semibold text-[#18181B] hover:border-[#1B4332]"
-            >
-              Midis (5)
-            </button>
-          </div>
+          </section>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[480px] text-center text-xs">
-            <thead>
-              <tr className="text-[#71717A]">
-                <th className="py-2 text-left font-medium">Créneau</th>
-                {DAYS.map((d) => (
-                  <th key={d} className="py-2 font-semibold">
-                    {d.slice(0, 3)}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#F3F1EB]">
-              {MEAL_TYPES.map((mealType) => (
-                <tr key={mealType}>
-                  <td className="py-2.5 text-left font-semibold text-[#18181B]">{mealType}</td>
-                  {DAYS.map((day) => {
-                    const active = hasSlot(day, mealType);
-                    return (
-                      <td key={`${day}-${mealType}`} className="p-1">
-                        <button
-                          type="button"
-                          onClick={() => toggleSlot(day, mealType)}
-                          aria-label={`${day} ${mealType}`}
-                          className={`mx-auto flex h-8 w-full max-w-[44px] items-center justify-center rounded-xl border transition ${
-                            active
-                              ? "border-[#1B4332] bg-[#1B4332] text-white"
-                              : "border-[#ECEAE4] bg-[#FAF9F6] text-[#A1A1AA] hover:border-[#D6D3CB]"
-                          }`}
-                        >
-                          {active ? <Check className="h-3.5 w-3.5" /> : "·"}
-                        </button>
+        {/* Right Column: Meal Grid & Nutrition Targets */}
+        <div className="space-y-10">
+          {/* Meal Grid */}
+          <section className="space-y-4">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div>
+                <h2 className="font-serif text-xl font-medium tracking-[-0.02em] text-[#141413]">
+                  Repas de la semaine
+                </h2>
+                <p className="mt-1 text-xs tabular-nums text-[#6B6860]">
+                  {config.meal_slots.length} créneaux · ~{targetKcalPerMeal} kcal &amp;{" "}
+                  {targetProtPerMeal} g prot / repas
+                </p>
+              </div>
+              <div className="flex gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => applyPreset("dej_din")}
+                  className="text-[#6B6860] underline-offset-4 hover:text-[#141413] hover:underline"
+                >
+                  Déj+Dîner
+                </button>
+                <span className="text-[#E4E0D8]">·</span>
+                <button
+                  type="button"
+                  onClick={() => applyPreset("full")}
+                  className="text-[#6B6860] underline-offset-4 hover:text-[#141413] hover:underline"
+                >
+                  Complet
+                </button>
+                <span className="text-[#E4E0D8]">·</span>
+                <button
+                  type="button"
+                  onClick={() => applyPreset("lunches")}
+                  className="text-[#6B6860] underline-offset-4 hover:text-[#141413] hover:underline"
+                >
+                  Midis
+                </button>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[380px] text-center text-xs">
+                <thead>
+                  <tr className="text-[#6B6860]">
+                    <th className="py-2 text-left font-medium" />
+                    {DAYS.map((d) => (
+                      <th key={d} className="py-2 font-medium">
+                        {d.slice(0, 3)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E4E0D8]">
+                  {MEAL_TYPES.map((mealType) => (
+                    <tr key={mealType}>
+                      <td className="py-2.5 pr-3 text-left text-xs font-medium text-[#141413]">
+                        {mealType}
                       </td>
-                    );
-                  })}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
+                      {DAYS.map((day) => {
+                        const active = hasSlot(day, mealType);
+                        return (
+                          <td key={`${day}-${mealType}`} className="p-1">
+                            <button
+                              type="button"
+                              onClick={() => toggleSlot(day, mealType)}
+                              aria-label={`${day} ${mealType}`}
+                              className={`mx-auto flex h-7 w-7 items-center justify-center rounded-full border transition-colors duration-150 ${
+                                active
+                                  ? "border-[#1F3A2E] bg-[#1F3A2E] text-[#F7F5F0]"
+                                  : "border-[#E4E0D8] bg-transparent text-[#6B6860] hover:border-[#6B6860]"
+                              }`}
+                            >
+                              {active ? <Check className="h-3 w-3" strokeWidth={1.75} /> : "·"}
+                            </button>
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
 
-      {/* 4. Objectifs nutritionnels */}
-      <section className="grid grid-cols-1 gap-5 sm:grid-cols-2">
-        <div className="rounded-2xl border border-[#ECEAE4] bg-white p-5 shadow-sm sm:p-6">
-          <div className="flex items-center justify-between">
-            <h2 className="text-base font-bold text-[#18181B]">Calories cibles / jour</h2>
-            <span className="text-base font-extrabold text-[#1B4332]">
-              {config.target_kcal_per_day} kcal
-            </span>
-          </div>
-          <input
-            type="range"
-            min={1200}
-            max={3500}
-            step={50}
-            value={config.target_kcal_per_day}
-            onChange={(e) =>
-              setConfig((prev) => ({
-                ...prev,
-                target_kcal_per_day: Number(e.target.value),
-              }))
-            }
-            className="editorial-range mt-4"
-          />
-        </div>
+          <hr className="border-[#E4E0D8]" />
 
-        <div className="rounded-2xl border border-[#ECEAE4] bg-white p-5 shadow-sm sm:p-6">
-          <div className="flex items-center justify-between">
-            <h2 className="text-base font-bold text-[#18181B]">Protéines minimum / jour</h2>
-            <span className="text-base font-extrabold text-[#1B4332]">
-              {config.min_protein_per_day} g
-            </span>
-          </div>
-          <input
-            type="range"
-            min={40}
-            max={220}
-            step={5}
-            value={config.min_protein_per_day}
-            onChange={(e) =>
-              setConfig((prev) => ({
-                ...prev,
-                min_protein_per_day: Number(e.target.value),
-              }))
-            }
-            className="editorial-range mt-4"
-          />
-        </div>
-      </section>
+          {/* Calories & Protéines */}
+          <section className="space-y-6">
+            <div>
+              <div className="mb-3 flex items-baseline justify-between">
+                <span className="text-sm font-medium text-[#141413]">Calories par jour</span>
+                <span className="font-serif text-xl font-medium tabular-nums text-[#1F3A2E]">
+                  {config.target_kcal_per_day} kcal
+                </span>
+              </div>
+              <input
+                type="range"
+                min={1200}
+                max={3500}
+                step={50}
+                value={config.target_kcal_per_day}
+                onChange={(e) =>
+                  setConfig((prev) => ({
+                    ...prev,
+                    target_kcal_per_day: Number(e.target.value),
+                  }))
+                }
+                className="editorial-range"
+              />
+            </div>
 
-      {/* 5. Régimes alimentaires */}
-      <section className="rounded-2xl border border-[#ECEAE4] bg-white p-5 shadow-sm sm:p-6">
-        <h2 className="mb-3 text-base font-bold text-[#18181B]">Régimes &amp; préférences</h2>
-        <div className="flex flex-wrap gap-2">
-          {DIET_OPTIONS.map((d) => {
-            const active = config.diets.includes(d.id);
-            return (
-              <button
-                key={d.id}
-                type="button"
-                onClick={() => toggleDiet(d.id)}
-                className={`rounded-full border px-4 py-2 text-xs font-semibold transition sm:text-sm ${
-                  active
-                    ? "border-[#1B4332] bg-[#1B4332] text-white"
-                    : "border-[#ECEAE4] bg-[#FAF9F6] text-[#18181B] hover:border-[#D6D3CB]"
-                }`}
-              >
-                {d.label}
-              </button>
-            );
-          })}
+            <div>
+              <div className="mb-3 flex items-baseline justify-between">
+                <span className="text-sm font-medium text-[#141413]">
+                  Protéines minimum / jour
+                </span>
+                <span className="font-serif text-xl font-medium tabular-nums text-[#1F3A2E]">
+                  {config.min_protein_per_day} g
+                </span>
+              </div>
+              <input
+                type="range"
+                min={40}
+                max={220}
+                step={5}
+                value={config.min_protein_per_day}
+                onChange={(e) =>
+                  setConfig((prev) => ({
+                    ...prev,
+                    min_protein_per_day: Number(e.target.value),
+                  }))
+                }
+                className="editorial-range"
+              />
+            </div>
+          </section>
         </div>
-      </section>
+      </div>
 
-      {/* 6. Sélecteur visuel d'aliments par photos */}
-      <section className="rounded-2xl border border-[#ECEAE4] bg-white p-5 shadow-sm sm:p-6">
-        <div className="flex flex-wrap items-start justify-between gap-3">
+      {/* Envies & Exclusions Section */}
+      <section className="space-y-6 border-t border-[#E4E0D8] pt-10">
+        <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h2 className="text-base font-bold text-[#18181B]">
-              Tes envies &amp; exclusions en un clic
+            <h2 className="font-serif text-2xl font-medium tracking-[-0.02em] text-[#141413]">
+              Envies &amp; exclusions
             </h2>
-            <p className="mt-0.5 text-xs text-[#71717A]">
-              Clique sur un aliment : Neutre → ❤️ J'aime → 🚫 Je n'aime pas.
+            <p className="mt-1 text-xs text-[#6B6860]">
+              Cliquez sur un aliment ou ajoutez n'importe quel ingrédient librement
             </p>
           </div>
-          <div className="flex items-center gap-2 text-xs font-semibold">
-            {likedCount > 0 && (
-              <span className="rounded-full bg-[#EDF4F0] px-2.5 py-1 text-[#1B4332]">
-                ❤️ {likedCount}
-              </span>
-            )}
-            {dislikedCount > 0 && (
-              <span className="rounded-full bg-[#FEF2F2] px-2.5 py-1 text-[#DC2626]">
-                🚫 {dislikedCount}
-              </span>
-            )}
-            {(likedCount > 0 || dislikedCount > 0) && (
-              <button
-                type="button"
-                onClick={() => setFoodPrefs({})}
-                className="inline-flex items-center gap-1 rounded-full border border-[#ECEAE4] px-2.5 py-1 text-[#71717A] hover:text-[#18181B]"
-              >
-                <RotateCcw className="h-3 w-3" />
-                Réinitialiser
-              </button>
-            )}
-          </div>
+          {(likedItems.length > 0 || dislikedItems.length > 0) && (
+            <button
+              type="button"
+              onClick={() => setFoodPrefs({})}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#6B6860] hover:text-[#141413]"
+            >
+              <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>Tout réinitialiser</span>
+            </button>
+          )}
         </div>
 
-        {/* Barre recherche + filtres rayons */}
-        <div className="mt-4 space-y-3">
-          <div className="relative">
-            <Search className="absolute left-3.5 top-3 h-4 w-4 text-[#71717A]" />
-            <input
-              type="text"
-              value={foodSearch}
-              onChange={(e) => setFoodSearch(e.target.value)}
-              placeholder="Rechercher un aliment (ex. poulet, avocat, saumon...)"
-              className="w-full rounded-full border border-[#ECEAE4] bg-[#FAF9F6] py-2.5 pl-10 pr-4 text-sm text-[#18181B] placeholder:text-[#A1A1AA] focus:border-[#1B4332] focus:bg-white focus:outline-none"
+        {/* Active Chips */}
+        {(likedItems.length > 0 || dislikedItems.length > 0) && (
+          <div className="flex flex-wrap gap-2">
+            {likedItems.map((name) => (
+              <button
+                key={`like-${name}`}
+                type="button"
+                onClick={() => removePref(name)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#1F3A2E]/30 bg-[#1F3A2E]/10 px-3 py-1 text-xs font-medium text-[#1F3A2E]"
+              >
+                <Heart className="h-3 w-3" strokeWidth={1.5} />
+                <span>{name}</span>
+                <X className="h-3 w-3 opacity-70" strokeWidth={1.5} />
+              </button>
+            ))}
+            {dislikedItems.map((name) => (
+              <button
+                key={`dislike-${name}`}
+                type="button"
+                onClick={() => removePref(name)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#B43E2F]/30 bg-[#B43E2F]/10 px-3 py-1 text-xs font-medium text-[#B43E2F]"
+              >
+                <Ban className="h-3 w-3" strokeWidth={1.5} />
+                <span>{name}</span>
+                <X className="h-3 w-3 opacity-70" strokeWidth={1.5} />
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Minimalist Search + Voice Note + Instant Free-Text Add */}
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-start gap-3">
+            <div className="relative min-w-[240px] flex-1 max-w-md">
+              <Search
+                className="absolute left-3.5 top-3 h-4 w-4 text-[#6B6860]"
+                strokeWidth={1.5}
+              />
+              <input
+                type="text"
+                value={foodSearch}
+                onChange={(e) => setFoodSearch(e.target.value)}
+                placeholder="Rechercher ou ajouter (ex. porc, coriandre, mangue)"
+                className="h-10 w-full rounded-full border border-[#E4E0D8] bg-[#FFFFFF] pl-10 pr-4 text-sm text-[#141413] placeholder:text-[#6B6860] focus:border-[#1F3A2E] focus:outline-none"
+              />
+            </div>
+
+            <VoiceNoteButton
+              label="Dicter mes envies"
+              onAudioReady={handleVoicePreferences}
             />
           </div>
 
-          <div className="flex gap-1.5 overflow-x-auto pb-1">
+          {voiceSummary && (
+            <div className="flex items-start justify-between gap-3 border-l-2 border-[#1F3A2E] bg-[#EFECE5]/60 px-4 py-2.5 text-xs text-[#141413]">
+              <div className="space-y-0.5">
+                {voiceSummary.transcript && (
+                  <p className="text-[#6B6860]">« {voiceSummary.transcript} »</p>
+                )}
+                <p className="font-medium">
+                  Compris : {voiceSummary.likesCount} envie(s) et{" "}
+                  {voiceSummary.dislikesCount} exclusion(s) appliquée(s).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setVoiceSummary(null)}
+                aria-label="Fermer le résumé vocal"
+                className="text-[#6B6860] hover:text-[#141413]"
+              >
+                <X className="h-3.5 w-3.5" strokeWidth={1.5} />
+              </button>
+            </div>
+          )}
+
+          {trimmedSearch.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setCustomPref(trimmedSearch, "like")}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#1F3A2E] bg-[#1F3A2E]/10 px-3.5 py-1.5 text-xs font-medium text-[#1F3A2E]"
+              >
+                <Heart className="h-3.5 w-3.5" strokeWidth={1.5} />
+                <span>Ajouter « {trimmedSearch} » à mes envies</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCustomPref(trimmedSearch, "dislike")}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#B43E2F] bg-[#B43E2F]/10 px-3.5 py-1.5 text-xs font-medium text-[#B43E2F]"
+              >
+                <Ban className="h-3.5 w-3.5" strokeWidth={1.5} />
+                <span>Ajouter « {trimmedSearch} » à mes exclusions</span>
+              </button>
+            </div>
+          )}
+
+          {/* Discrete Aisle Filters */}
+          <div className="flex gap-2 overflow-x-auto pb-1">
             {AISLES.map((aisle) => {
               const active = aisleFilter === aisle;
               return (
@@ -537,10 +772,10 @@ export default function ConfigScreen({
                   key={aisle}
                   type="button"
                   onClick={() => setAisleFilter(aisle)}
-                  className={`shrink-0 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition ${
+                  className={`shrink-0 rounded-full px-3 py-1 text-xs font-medium transition-colors duration-150 ${
                     active
-                      ? "border-[#1B4332] bg-[#1B4332] text-white"
-                      : "border-[#ECEAE4] bg-[#FAF9F6] text-[#71717A] hover:text-[#18181B]"
+                      ? "bg-[#141413] text-[#F7F5F0]"
+                      : "text-[#6B6860] hover:bg-[#EFECE5] hover:text-[#141413]"
                   }`}
                 >
                   {aisle}
@@ -550,16 +785,16 @@ export default function ConfigScreen({
           </div>
         </div>
 
-        {/* Grille visuelle scrollable */}
-        <div className="mt-4 max-h-80 overflow-y-auto pr-1">
+        {/* Clean Visual Food Grid on #EFECE5 tiles */}
+        <div className="max-h-96 overflow-y-auto pr-1">
           {filteredIngredients.length === 0 ? (
-            <p className="py-8 text-center text-sm text-[#71717A]">
+            <p className="py-8 text-center text-sm text-[#6B6860]">
               {ingredients.length === 0
-                ? "Chargement des aliments depuis le serveur..."
-                : "Aucun aliment ne correspond à ces critères."}
+                ? "Chargement du catalogue"
+                : "Aucun aliment dans ce rayon pour cette recherche"}
             </p>
           ) : (
-            <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-4 md:grid-cols-6">
+            <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-6">
               {filteredIngredients.map((ing) => {
                 const state = foodPrefs[ing.name];
                 const isLiked = state === "like";
@@ -569,29 +804,29 @@ export default function ConfigScreen({
                     key={ing.id}
                     type="button"
                     onClick={() => cycleFoodPref(ing.name)}
-                    className={`relative flex flex-col items-center rounded-2xl border p-2.5 text-center transition ${
+                    className={`relative flex flex-col items-center rounded-2xl border p-3 text-center transition-colors duration-150 ${
                       isLiked
-                        ? "border-[#1B4332] bg-[#EDF4F0]/55"
+                        ? "border-[#1F3A2E] bg-[#EFECE5]"
                         : isDisliked
-                        ? "border-[#DC2626] bg-[#FEF2F2]/70"
-                        : "border-[#ECEAE4] bg-white hover:border-[#D6D3CB]"
+                        ? "border-[#E4E0D8] bg-[#EFECE5]/60"
+                        : "border-transparent bg-[#EFECE5]/75 hover:border-[#E4E0D8]"
                     }`}
                   >
                     {isLiked && (
-                      <span className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-[#1B4332] text-white">
-                        <Heart className="h-3 w-3 fill-current" />
+                      <span className="absolute right-2 top-2 text-[#1F3A2E]">
+                        <Heart className="h-3.5 w-3.5" strokeWidth={1.75} />
                       </span>
                     )}
                     {isDisliked && (
-                      <span className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-[#DC2626] text-white">
-                        <Ban className="h-3 w-3" />
+                      <span className="absolute right-2 top-2 text-[#B43E2F]">
+                        <Ban className="h-3.5 w-3.5" strokeWidth={1.75} />
                       </span>
                     )}
 
                     <FoodThumbnail src={ing.image_url} alt={ing.name} isDisliked={isDisliked} />
                     <span
-                      className={`mt-2 line-clamp-2 text-[11px] font-semibold leading-tight ${
-                        isDisliked ? "text-[#71717A] line-through" : "text-[#18181B]"
+                      className={`mt-2 line-clamp-2 text-xs font-medium leading-snug ${
+                        isDisliked ? "text-[#6B6860] line-through" : "text-[#141413]"
                       }`}
                     >
                       {ing.name}
@@ -604,18 +839,65 @@ export default function ConfigScreen({
         </div>
       </section>
 
-      {/* Primary CTA */}
-      <div className="pt-2">
+      {/* Discrete "Depuis mon Carnet" section */}
+      {favorites.length > 0 && (
+        <section className="space-y-4 border-t border-[#E4E0D8] pt-10">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <div>
+              <h2 className="font-serif text-xl font-medium tracking-[-0.02em] text-[#141413]">
+                Depuis mon Carnet
+              </h2>
+              <p className="mt-1 text-xs text-[#6B6860]">
+                Cochez jusqu'à 3 plats favoris à inclure d'office cette semaine
+              </p>
+            </div>
+            <span className="text-xs tabular-nums text-[#6B6860]">
+              {preselectedFavoriteIds.length} / 3 sélectionné(s)
+            </span>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {favorites.map((fav) => {
+              const active = preselectedFavoriteIds.includes(fav.favorite_id);
+              const disabled = !active && preselectedFavoriteIds.length >= 3;
+              return (
+                <button
+                  key={fav.favorite_id}
+                  type="button"
+                  onClick={() => onTogglePreselectFavorite?.(fav.favorite_id)}
+                  disabled={disabled}
+                  className={`inline-flex items-center gap-2 rounded-full border px-4 py-2 text-xs font-medium transition-colors duration-150 ${
+                    active
+                      ? "border-[#1F3A2E] bg-[#1F3A2E] text-[#F7F5F0]"
+                      : "border-[#E4E0D8] bg-[#FFFFFF] text-[#141413] hover:border-[#1F3A2E] disabled:opacity-40"
+                  }`}
+                >
+                  <Bookmark
+                    className={`h-3.5 w-3.5 ${active ? "fill-[#F7F5F0]" : "text-[#6B6860]"}`}
+                    strokeWidth={1.5}
+                  />
+                  <span>{fav.title}</span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Primary Pill CTA */}
+      <div className="flex justify-center pt-4">
         <button
           type="button"
           onClick={onGenerate}
           disabled={isGenerating}
-          className="flex w-full items-center justify-center gap-2 rounded-full bg-[#1B4332] px-6 py-4 text-sm font-bold text-white shadow-sm transition hover:bg-[#143326] disabled:cursor-not-allowed disabled:opacity-60 sm:text-base"
+          className="inline-flex h-12 items-center justify-center gap-2.5 rounded-full bg-[#1F3A2E] px-8 text-sm font-medium text-[#F7F5F0] transition-transform duration-150 hover:bg-[#162B22] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
         >
-          <Sparkles className="h-4 w-4" />
-          {isGenerating
-            ? `Génération de vos ${targetRecipeCount} recettes...`
-            : `Générer mes ${targetRecipeCount} recettes`}
+          <span>
+            {isGenerating
+              ? `Préparation des ${targetRecipeCount} recettes`
+              : `Générer ${targetRecipeCount} recettes`}
+          </span>
+          <ArrowRight className="h-4 w-4" strokeWidth={1.5} />
         </button>
       </div>
     </div>

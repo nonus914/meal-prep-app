@@ -75,8 +75,11 @@ def test_get_ingredients_and_extended_diet_filters(client: TestClient):
     resp = client.get("/api/ingredients")
     assert resp.status_code == 200
     data = resp.json()
-    assert data["count"] == 120
-    assert all(ing["image_url"].startswith("https://") for ing in data["ingredients"])
+    assert data["count"] >= 200
+    assert all(
+        ing["image_url"].startswith("https://www.themealdb.com/images/ingredients/")
+        for ing in data["ingredients"]
+    )
 
     # Halal + sans_porc
     halal_names = [i["name"].lower() for i in client.get("/api/ingredients", params={"diet": ["halal", "sans_porc"]}).json()["ingredients"]]
@@ -98,11 +101,11 @@ def test_get_ingredients_and_extended_diet_filters(client: TestClient):
     # Sans gluten: wheat/pasta/bread excluded, rice/quinoa allowed
     gf_names = [i["name"].lower() for i in client.get("/api/ingredients", params={"diet": ["sans_gluten"]}).json()["ingredients"]]
     assert any("riz basmati" in n for n in gf_names)
-    assert all("spaghetti" not in n and "pain complet" not in n and "semoule" not in n for n in gf_names)
+    assert all("spaghetti" not in n and "pain complet" not in n and "semoule de couscous" not in n for n in gf_names)
 
     # Sans lactose: dairy excluded
     lf_names = [i["name"].lower() for i in client.get("/api/ingredients", params={"diet": ["sans_lactose"]}).json()["ingredients"]]
-    assert all("mozzarella" not in n and "yaourt" not in n and "crème" not in n for n in lf_names)
+    assert all("mozzarella" not in n and "yaourt" not in n and "crème fraîche" not in n for n in lf_names)
 
     # Low carb: <= 12g carbs per 100g
     lc_items = client.get("/api/ingredients", params={"diet": ["low_carb"]}).json()["ingredients"]
@@ -136,6 +139,7 @@ def test_dynamic_recipe_count_and_macro_calibration_14_and_21_slots(client: Test
     assert len(data_14["recipes"]) >= 20
     assert data_14["target_kcal_per_meal"] == 1000.0
     assert data_14["min_protein_per_meal"] == 50.0
+    assert len({r["image_url"] for r in data_14["recipes"]}) == len(data_14["recipes"])
 
     for rec in data_14["recipes"]:
         assert rec["image_url"].startswith("https://")
@@ -161,6 +165,7 @@ def test_dynamic_recipe_count_and_macro_calibration_14_and_21_slots(client: Test
     assert len(data_21["recipes"]) == 24
     assert any(r["meal_type"] == "Petit-déjeuner" for r in data_21["recipes"])
     assert data_21["target_kcal_per_meal"] == 700.0
+    assert len({r["image_url"] for r in data_21["recipes"]}) == 24
 
 
 def test_generate_recipes_with_mocked_llm_computes_exact_macros_and_urls(test_db: Path):
@@ -320,3 +325,515 @@ def test_gemini_response_schema_accepted_by_genai_transformer():
 
     schema = t_schema(None, ai_engine.AIRecipesBatch)
     assert schema is not None
+
+
+def test_derivative_exclusions_and_custom_likes_dislikes(client: TestClient):
+    resp = client.post(
+        "/api/generate-recipes",
+        json={
+            "store": "Leclerc",
+            "weekly_budget": 120.0,
+            "persons": 2,
+            "custom_likes": ["Poulet", "mangue"],
+            "custom_dislikes": ["porc", "saumon"],
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert len(data["recipes"]) >= 20
+    assert len({r["image_url"] for r in data["recipes"]}) == len(data["recipes"])
+
+    all_ing_names = [
+        ing["name"].lower()
+        for rec in data["recipes"]
+        for ing in rec["ingredients"]
+    ]
+    forbidden_terms = ("porc", "lardons", "jambon", "chorizo", "saucisse", "saumon")
+    assert all(term not in name for name in all_ing_names for term in forbidden_terms)
+
+
+def test_profiles_crud(client: TestClient):
+    # Initially empty
+    list_resp = client.get("/api/profiles")
+    assert list_resp.status_code == 200
+    assert list_resp.json()["profiles"] == []
+
+    # Create
+    create_resp = client.post(
+        "/api/profiles",
+        json={"name": "Semaine Sport", "config": {"store": "Lidl", "weekly_budget": 65}},
+    )
+    assert create_resp.status_code == 201
+    profile = create_resp.json()["profile"]
+    pid = profile["id"]
+    assert profile["name"] == "Semaine Sport"
+    assert profile["config"]["store"] == "Lidl"
+
+    # List
+    assert len(client.get("/api/profiles").json()["profiles"]) == 1
+
+    # Update
+    put_resp = client.put(
+        f"/api/profiles/{pid}",
+        json={"name": "Semaine Sèche", "config": {"store": "Leclerc", "weekly_budget": 80}},
+    )
+    assert put_resp.status_code == 200
+    assert put_resp.json()["profile"]["name"] == "Semaine Sèche"
+    assert put_resp.json()["profile"]["config"]["weekly_budget"] == 80
+
+    # Delete
+    del_resp = client.delete(f"/api/profiles/{pid}")
+    assert del_resp.status_code == 200
+    assert del_resp.json()["deleted"] is True
+    assert client.get("/api/profiles").json()["profiles"] == []
+
+    # 404 on missing profile
+    assert client.put("/api/profiles/99999", json={"name": "X", "config": {}}).status_code == 404
+    assert client.delete("/api/profiles/99999").status_code == 404
+
+
+def test_exclude_recipe_titles_random_regeneration(test_db: Path, client: TestClient):
+    # 1. Fallback regeneration avoids excluded titles
+    first = client.post(
+        "/api/generate-recipes",
+        json={"store": "Lidl", "weekly_budget": 120.0, "persons": 2},
+    ).json()
+    first_titles = [r["title"] for r in first["recipes"]]
+
+    second = client.post(
+        "/api/generate-recipes",
+        json={
+            "store": "Lidl",
+            "weekly_budget": 120.0,
+            "persons": 2,
+            "exclude_recipe_titles": first_titles,
+        },
+    ).json()
+    second_titles = [r["title"] for r in second["recipes"]]
+    assert set(first_titles).isdisjoint(set(second_titles))
+
+    # 2. Prompt injection includes excluded titles
+    ings = list_ingredients(db_path=test_db)
+    valid_batch = _make_valid_batch(ings, count=20)
+    captured_prompts: List[str] = []
+
+    def spy_llm(prompt: str, attempt: int) -> ai_engine.AIRecipesBatch:
+        captured_prompts.append(prompt)
+        return valid_batch
+
+    req = ai_engine.GenerateRecipesRequest(
+        store="Leclerc",
+        weekly_budget=180.0,
+        persons=2,
+        min_protein_per_day=60,
+        exclude_recipe_titles=["Poulet rôti provençal", "Dahl crémeux"],
+    )
+    ai_engine.generate_recipes(req, db_path=test_db, llm_fn=spy_llm)
+    assert "Poulet rôti provençal" in captured_prompts[0]
+    assert "Dahl crémeux" in captured_prompts[0]
+
+
+def test_fridge_recipes_endpoint_and_schema(client: TestClient):
+    from google.genai._transformers import t_schema
+
+    assert t_schema(None, ai_engine.AIFridgeRecipesBatch) is not None
+
+    resp = client.post(
+        "/api/fridge-recipes",
+        json={
+            "items": [
+                {"name": "Blanc de poulet", "quantity": "300g"},
+                {"name": "Oeufs frais", "quantity": "4"},
+                {"name": "Courgette", "quantity": "2"},
+            ],
+            "persons": 2,
+            "strict_mode": True,
+            "max_prep_minutes": 20,
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["persons"] == 2
+    assert data["strict_mode"] is True
+    assert len(data["recipes"]) == 4
+    assert len({r["image_url"] for r in data["recipes"]}) == 4
+
+    for rec in data["recipes"]:
+        assert rec["is_100_percent_fridge"] is True
+        assert rec["missing_ingredients"] == []
+        assert rec["kcal_per_portion"] > 0
+        assert rec["prep_time_min"] <= 20
+
+    # Excluded titles produce fresh titles on regeneration
+    first_titles = [r["title"] for r in data["recipes"]]
+    resp2 = client.post(
+        "/api/fridge-recipes",
+        json={
+            "items": [
+                {"name": "Blanc de poulet", "quantity": "300g"},
+                {"name": "Oeufs frais", "quantity": "4"},
+            ],
+            "persons": 1,
+            "strict_mode": False,
+            "exclude_recipe_titles": first_titles,
+        },
+    )
+    assert resp2.status_code == 200
+    second_titles = [r["title"] for r in resp2.json()["recipes"]]
+    assert set(first_titles).isdisjoint(set(second_titles))
+
+
+def test_fridge_strict_mode_rejects_intruders_and_flavor_profile(test_db: Path, client: TestClient):
+    prompts_seen: List[str] = []
+
+    def strict_flaky_llm(prompt: str, attempt: int) -> ai_engine.AIFridgeRecipesBatch:
+        prompts_seen.append(prompt)
+        if attempt == 1:
+            # Attempt 1 sneaks in forbidden intruders: "Oignon jaune" & "Crème fraîche"
+            return ai_engine.AIFridgeRecipesBatch(
+                recipes=[
+                    ai_engine.AIFridgeRecipeDraft(
+                        title=f"Plat Test {i + 1}",
+                        description="Test strict mode.",
+                        meal_type="Déjeuner",
+                        image_query_en="chicken skillet",
+                        prep_time_min=10,
+                        cook_time_min=10,
+                        ingredients=[
+                            ai_engine.AIFridgeIngredient(name="Blanc de poulet", grams_per_portion=150, is_missing=False),
+                            ai_engine.AIFridgeIngredient(name="Oignon jaune", grams_per_portion=50, is_missing=False),
+                            ai_engine.AIFridgeIngredient(name="Crème fraîche", grams_per_portion=40, is_missing=False),
+                        ],
+                        steps=["1. Couper.", "2. Cuire.", "3. Servir."],
+                    )
+                    for i in range(4)
+                ]
+            )
+        # Attempt 2 uses only user items + whitelist ("Sel", "Huile d'olive")
+        return ai_engine.AIFridgeRecipesBatch(
+            recipes=[
+                ai_engine.AIFridgeRecipeDraft(
+                    title=f"Poulet strict {i + 1}",
+                    description="100% frigo strict.",
+                    meal_type="Déjeuner",
+                    image_query_en="grilled chicken breast",
+                    prep_time_min=10,
+                    cook_time_min=12,
+                    ingredients=[
+                        ai_engine.AIFridgeIngredient(name="Blanc de poulet", grams_per_portion=160, is_missing=False),
+                        ai_engine.AIFridgeIngredient(name="Huile d'olive", grams_per_portion=10, is_missing=False),
+                        ai_engine.AIFridgeIngredient(name="Sel", grams_per_portion=2, is_missing=False),
+                    ],
+                    steps=["1. Assaisonner.", "2. Saisir à l'huile d'olive.", "3. Servir."],
+                )
+                for i in range(4)
+            ]
+        )
+
+    req = ai_engine.FridgeRecipesRequest(
+        items=[ai_engine.FridgeItemInput(name="Blanc de poulet", quantity="300g")],
+        persons=2,
+        strict_mode=True,
+        flavor_profile="sale",
+    )
+    res = ai_engine.generate_fridge_recipes(req, db_path=test_db, llm_fn=strict_flaky_llm)
+    assert res.attempts_used == 2
+    assert res.used_fallback is False
+    assert res.flavor_profile == "sale"
+    assert "Oignon jaune" in prompts_seen[1]
+    assert "Crème fraîche" in prompts_seen[1]
+    assert "SALÉ" in prompts_seen[0]
+
+    # Sweet mode ("sucre") in strict fallback never uses olive oil, pepper, or random SQLite items
+    sweet_resp = client.post(
+        "/api/fridge-recipes",
+        json={
+            "items": [{"name": "Pomme", "quantity": "2"}, {"name": "Banane", "quantity": "1"}],
+            "persons": 1,
+            "strict_mode": True,
+            "flavor_profile": "sucre",
+        },
+    )
+    assert sweet_resp.status_code == 200
+    sweet_data = sweet_resp.json()
+    assert sweet_data["flavor_profile"] == "sucre"
+    assert len(sweet_data["recipes"]) == 4
+    allowed_sweet_norm = {"pomme", "banane", "eau", "sel"}
+    for rec in sweet_data["recipes"]:
+        for ing in rec["ingredients"]:
+            norm = ai_engine._normalize_food_name(ing["name"])
+            assert norm in allowed_sweet_norm, f"Unexpected sweet strict ingredient: {ing['name']}"
+
+
+def test_voice_schemas_accepted_by_genai_transformer():
+    from google.genai._transformers import t_schema
+
+    assert t_schema(None, ai_engine.VoicePreferencesResponse) is not None
+    assert t_schema(None, ai_engine.VoiceFridgeResponse) is not None
+
+
+def test_voice_parse_preferences_endpoint(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    # Empty file -> 400
+    empty_resp = client.post(
+        "/api/voice/parse-preferences",
+        files={"file": ("empty.webm", b"", "audio/webm")},
+    )
+    assert empty_resp.status_code == 400
+
+    # Missing GEMINI_API_KEY -> 503
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    no_key_resp = client.post(
+        "/api/voice/parse-preferences",
+        files={"file": ("note.webm", b"fake-audio-bytes", "audio/webm;codecs=opus")},
+    )
+    assert no_key_resp.status_code == 503
+
+    # Mock Gemini structured audio call and verify prompt does NOT inject SQLite catalog
+    captured_prompts: List[str] = []
+
+    def fake_audio_call(prompt: str, audio_bytes: bytes, mime_type: str, schema, temperature: float = 0.2):
+        captured_prompts.append(prompt)
+        assert mime_type == "audio/webm"
+        assert len(audio_bytes) > 0
+        assert schema is ai_engine.VoicePreferencesResponse
+        return ai_engine.VoicePreferencesResponse(
+            transcript="J'aime les lentilles et les haricots blancs, par contre pas de poisson ni de porc.",
+            likes=["Lentilles", "Haricots blancs"],
+            dislikes=["Poisson", "Porc"],
+        )
+
+    monkeypatch.setattr(ai_engine, "call_gemini_audio_structured", fake_audio_call)
+    resp = client.post(
+        "/api/voice/parse-preferences",
+        files={"file": ("note.webm", b"fake-audio-bytes", "audio/webm;codecs=opus")},
+    )
+    assert resp.status_code == 200
+    assert "Catalogue d'ingrédients" not in captured_prompts[0]
+    assert "Filet de cabillaud" not in captured_prompts[0]
+    assert "Flocons d'avoine" not in captured_prompts[0]
+    data = resp.json()
+    assert "lentilles" in data["transcript"].lower()
+    assert data["likes"] == ["Lentilles", "Haricots blancs"]
+    assert data["dislikes"] == ["Poisson", "Porc"]
+
+
+def test_voice_parse_fridge_endpoint(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    captured_prompts: List[str] = []
+
+    def fake_audio_call(prompt: str, audio_bytes: bytes, mime_type: str, schema, temperature: float = 0.2):
+        captured_prompts.append(prompt)
+        assert mime_type == "audio/mp4"
+        assert schema is ai_engine.VoiceFridgeResponse
+        return ai_engine.VoiceFridgeResponse(
+            transcript="Il me reste 300g de poisson, 2 boîtes de lentilles et des haricots blancs.",
+            items=[
+                ai_engine.VoiceFridgeItem(name="Poisson", quantity="300g"),
+                ai_engine.VoiceFridgeItem(name="Lentilles", quantity="2 boîtes"),
+                ai_engine.VoiceFridgeItem(name="Haricots blancs", quantity=None),
+            ],
+        )
+
+    monkeypatch.setattr(ai_engine, "call_gemini_audio_structured", fake_audio_call)
+    resp = client.post(
+        "/api/voice/parse-fridge",
+        files={"file": ("note.mp4", b"fake-mp4-audio", "audio/mp4")},
+    )
+    assert resp.status_code == 200
+    assert "Catalogue d'ingrédients" not in captured_prompts[0]
+    assert "Filet de cabillaud" not in captured_prompts[0]
+    assert "Flocons d'avoine" not in captured_prompts[0]
+    data = resp.json()
+    assert "300g" in data["transcript"]
+    assert len(data["items"]) == 3
+    assert data["items"][0] == {"name": "Poisson", "quantity": "300g"}
+    assert data["items"][1] == {"name": "Lentilles", "quantity": "2 boîtes"}
+    assert data["items"][2] == {"name": "Haricots blancs", "quantity": None}
+
+
+def test_favorites_crud_and_shopping_list_compat(client: TestClient):
+    # Initially empty
+    assert client.get("/api/favorites").json()["favorites"] == []
+
+    sample_recipe = {
+        "id": "fridge-1",
+        "title": "Poulet rôti aux herbes",
+        "meal_type": "Dîner",
+        "prep_time_min": 15,
+        "cook_time_min": 25,
+        "servings": 2,
+        "persons": 2,
+        "ingredients": [
+            {
+                "ingredient_id": 10001,
+                "name": "Poulet fermier",
+                "aisle": "Frigo",
+                "grams_per_portion": 180.0,
+                "cost_per_portion": 2.4,
+            }
+        ],
+        "steps": ["1. Découper.", "2. Rôtir."],
+        "chef_tip": "Laisser reposer 5 min.",
+        "kcal_per_portion": 450.0,
+        "protein_per_portion": 40.0,
+        "carbs_per_portion": 10.0,
+        "fat_per_portion": 15.0,
+        "cost_per_portion": 2.4,
+        "total_cost": 4.8,
+        "image_url": "https://example.com/poulet.jpg",
+    }
+
+    # Create
+    c_resp = client.post("/api/favorites", json={"recipe": sample_recipe})
+    assert c_resp.status_code == 201
+    fav = c_resp.json()["favorite"]
+    fav_id = fav["favorite_id"]
+    assert fav["title"] == "Poulet rôti aux herbes"
+
+    # Duplicate title updates cleanly without error
+    sample_recipe["chef_tip"] = "Nouvelle astuce"
+    dup_resp = client.post("/api/favorites", json={"recipe": sample_recipe})
+    assert dup_resp.status_code == 201
+    assert dup_resp.json()["favorite"]["favorite_id"] == fav_id
+    assert len(client.get("/api/favorites").json()["favorites"]) == 1
+
+    # Shopping list handles favorited Mon Frigo recipes whose ingredient_id is not in SQLite
+    shop_resp = client.post(
+        "/api/shopping-list",
+        json={
+            "store": "Leclerc",
+            "persons": 2,
+            "weekly_budget": 80.0,
+            "selected_recipes": [
+                {
+                    "recipe_id": f"fav-{fav_id}",
+                    "title": fav["title"],
+                    "portions": 1,
+                    "ingredients": sample_recipe["ingredients"],
+                }
+            ],
+        },
+    )
+    assert shop_resp.status_code == 200
+    assert shop_resp.json()["total_cost"] == 4.8
+
+    # Delete
+    del_resp = client.delete(f"/api/favorites/{fav_id}")
+    assert del_resp.status_code == 200
+    assert del_resp.json()["deleted"] is True
+    assert client.get("/api/favorites").json()["favorites"] == []
+    assert client.delete(f"/api/favorites/{fav_id}").status_code == 404
+
+
+def test_fridge_inventory_crud(client: TestClient):
+    assert client.get("/api/fridge").json()["items"] == []
+
+    # Single add
+    r1 = client.post(
+        "/api/fridge",
+        json={"name": "Blanc de poulet", "quantity": "400g", "zone": "frais"},
+    )
+    assert r1.status_code == 201
+    item_id = r1.json()["items"][0]["id"]
+
+    # Batch add (including duplicate name update + new zone item)
+    r2 = client.post(
+        "/api/fridge",
+        json={
+            "items": [
+                {"name": "blanc de poulet", "quantity": "600g", "zone": "frais"},
+                {"name": "Tomates cerises", "quantity": "250g", "zone": "legumes"},
+                {"name": "Riz basmati", "quantity": "1kg", "zone": "placard"},
+            ]
+        },
+    )
+    assert r2.status_code == 201
+    all_items = client.get("/api/fridge").json()["items"]
+    assert len(all_items) == 3
+    poulet = next(i for i in all_items if i["id"] == item_id)
+    assert poulet["quantity"] == "600g"
+
+    # Update item
+    put_resp = client.put(
+        f"/api/fridge/{item_id}",
+        json={"quantity": "300g", "zone": "surgele"},
+    )
+    assert put_resp.status_code == 200
+    assert put_resp.json()["item"]["quantity"] == "300g"
+    assert put_resp.json()["item"]["zone"] == "surgele"
+
+    # Delete single item
+    assert client.delete(f"/api/fridge/{item_id}").status_code == 200
+    assert len(client.get("/api/fridge").json()["items"]) == 2
+
+    # Clear all
+    clr = client.delete("/api/fridge")
+    assert clr.status_code == 200
+    assert clr.json()["cleared"] is True
+    assert client.get("/api/fridge").json()["items"] == []
+
+
+def test_detailed_recipe_prompts_and_chef_tip_schema(test_db: Path):
+    from google.genai._transformers import t_schema
+
+    assert t_schema(None, ai_engine.AIRecipesBatch) is not None
+    assert t_schema(None, ai_engine.AIFridgeRecipesBatch) is not None
+
+    ings = list_ingredients(db_path=test_db)
+    valid_batch = _make_valid_batch(ings, count=20)
+    captured_week_prompts: List[str] = []
+
+    def spy_week(prompt: str, attempt: int) -> ai_engine.AIRecipesBatch:
+        captured_week_prompts.append(prompt)
+        return valid_batch
+
+    week_req = ai_engine.GenerateRecipesRequest(
+        store="Leclerc",
+        weekly_budget=180.0,
+        persons=2,
+        min_protein_per_day=60,
+    )
+    ai_engine.generate_recipes(week_req, db_path=test_db, llm_fn=spy_week)
+    assert "5 et 8 étapes" in captured_week_prompts[0]
+    assert "chef_tip" in captured_week_prompts[0]
+    assert "feu vif" in captured_week_prompts[0]
+
+    captured_fridge_prompts: List[str] = []
+
+    def spy_fridge(prompt: str, attempt: int) -> ai_engine.AIFridgeRecipesBatch:
+        captured_fridge_prompts.append(prompt)
+        return ai_engine.AIFridgeRecipesBatch(
+            recipes=[
+                ai_engine.AIFridgeRecipeDraft(
+                    title=f"Poulet poêlé {i + 1}",
+                    description="Recette strict mode détaillée.",
+                    meal_type="Déjeuner",
+                    image_query_en="pan seared chicken breast",
+                    prep_time_min=10,
+                    cook_time_min=15,
+                    ingredients=[
+                        ai_engine.AIFridgeIngredient(name="Blanc de poulet", grams_per_portion=160, is_missing=False),
+                        ai_engine.AIFridgeIngredient(name="Huile d'olive", grams_per_portion=10, is_missing=False),
+                    ],
+                    steps=["1. Découper.", "2. Chauffer.", "3. Saisir.", "4. Cuire.", "5. Servir."],
+                    chef_tip="Laisser reposer 3 min.",
+                )
+                for i in range(4)
+            ]
+        )
+
+    fridge_req = ai_engine.FridgeRecipesRequest(
+        items=[ai_engine.FridgeItemInput(name="Blanc de poulet", quantity="300g")],
+        persons=1,
+        strict_mode=True,
+        flavor_profile="sale",
+    )
+    fridge_res = ai_engine.generate_fridge_recipes(fridge_req, db_path=test_db, llm_fn=spy_fridge)
+    assert fridge_res.used_fallback is False
+    assert "5 et 8 étapes" in captured_fridge_prompts[0]
+    assert "chef_tip" in captured_fridge_prompts[0]
+    assert "Mode STRICT 100% FRIGO" in captured_fridge_prompts[0]
+    assert fridge_res.recipes[0].chef_tip == "Laisser reposer 3 min."

@@ -2,46 +2,102 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --ease-editorial: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 body {
   font-family: "Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
     sans-serif;
-  background-color: #faf9f6;
-  color: #18181b;
+  background-color: #f7f5f0;
+  color: #141413;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes pageFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.page-enter {
+  animation: pageFadeIn 280ms var(--ease-editorial) both;
 }
 
 input[type="range"].editorial-range {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
-  height: 5px;
+  height: 3px;
   border-radius: 9999px;
-  background: #e5e2da;
+  background: #e4e0d8;
   outline: none;
 }
 
 input[type="range"].editorial-range::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   border-radius: 9999px;
-  background: #1b4332;
-  border: 2px solid #ffffff;
-  box-shadow: 0 1px 4px rgba(24, 24, 27, 0.22);
+  background: #1f3a2e;
+  border: 2px solid #f7f5f0;
+  box-shadow: 0 1px 2px rgba(20, 20, 19, 0.16);
   cursor: pointer;
-  transition: transform 0.15s ease;
+  transition: transform 150ms var(--ease-editorial);
 }
 
 input[type="range"].editorial-range::-webkit-slider-thumb:hover {
-  transform: scale(1.1);
+  transform: scale(1.08);
 }
 
 input[type="range"].editorial-range::-moz-range-thumb {
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   border-radius: 9999px;
-  background: #1b4332;
-  border: 2px solid #ffffff;
-  box-shadow: 0 1px 4px rgba(24, 24, 27, 0.22);
+  background: #1f3a2e;
+  border: 2px solid #f7f5f0;
+  box-shadow: 0 1px 2px rgba(20, 20, 19, 0.16);
   cursor: pointer;
+}
+
+/* Architectural 3D Fridge Door & Staggered Shelf Reveal */
+.fridge-stage {
+  perspective: 1400px;
+}
+
+.fridge-door {
+  transform-origin: left center;
+  transform-style: preserve-3d;
+  backface-visibility: hidden;
+  transition: transform 540ms var(--ease-editorial), opacity 420ms var(--ease-editorial);
+}
+
+.fridge-door-open {
+  transform: rotateY(-102deg) translateZ(0);
+  opacity: 0;
+  pointer-events: none;
+}
+
+@keyframes shelfReveal {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.fridge-shelf-enter {
+  animation: shelfReveal 360ms var(--ease-editorial) both;
 }

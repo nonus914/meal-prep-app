@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ShoppingBag, Check, Layers, ListChecks, RotateCcw } from "lucide-react";
+import { ShoppingBag, Check, RotateCcw, ArrowRight } from "lucide-react";
 import { fetchShoppingList } from "../api.js";
 
 function formatGrams(grams) {
@@ -29,6 +29,9 @@ export default function ShoppingListScreen({
       ingredients: r.ingredients.map((i) => ({
         ingredient_id: i.ingredient_id,
         grams_per_portion: i.grams_per_portion,
+        name: i.name,
+        aisle: i.aisle,
+        cost_per_portion: i.cost_per_portion,
       })),
     }));
 
@@ -53,7 +56,7 @@ export default function ShoppingListScreen({
         if (!cancelled) setData(res);
       })
       .catch((err) => {
-        if (!cancelled) setError(err.message || "Impossible de charger la liste de courses.");
+        if (!cancelled) setError(err.message || "Impossible de charger la liste de courses");
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -73,18 +76,21 @@ export default function ShoppingListScreen({
 
   if (selectedEntries.length === 0) {
     return (
-      <div className="rounded-2xl border border-[#ECEAE4] bg-white p-10 text-center shadow-sm">
-        <ShoppingBag className="mx-auto h-9 w-9 text-[#1B4332]" />
-        <h2 className="mt-3 text-lg font-bold text-[#18181B]">Ta liste de courses est vide</h2>
-        <p className="mt-1 text-sm text-[#71717A]">
-          Ajoute au moins une recette à ta semaine pour générer ta liste par rayon.
+      <div className="py-16 text-center">
+        <ShoppingBag className="mx-auto h-6 w-6 text-[#6B6860]" strokeWidth={1.5} />
+        <h1 className="mt-4 font-serif text-3xl font-medium tracking-[-0.02em] text-[#141413]">
+          Liste de courses vide
+        </h1>
+        <p className="mt-2 text-sm text-[#6B6860]">
+          Ajoutez au moins une recette à votre semaine pour générer la liste par rayon
         </p>
         <button
           type="button"
           onClick={onGoPool}
-          className="mt-5 rounded-full bg-[#1B4332] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#143326]"
+          className="mt-6 inline-flex h-10 items-center gap-2 rounded-full bg-[#1F3A2E] px-6 text-sm font-medium text-[#F7F5F0]"
         >
-          Choisir des recettes
+          <span>Choisir des recettes</span>
+          <ArrowRight className="h-4 w-4" strokeWidth={1.5} />
         </button>
       </div>
     );
@@ -93,90 +99,89 @@ export default function ShoppingListScreen({
   const hasChecked = Object.values(checkedItems).some(Boolean);
 
   return (
-    <div className="space-y-6 pb-28 md:pb-14">
+    <div className="space-y-10">
+      <header className="space-y-2">
+        <p className="text-xs font-medium uppercase tracking-widest text-[#6B6860]">
+          {config.store} · {config.persons} {config.persons > 1 ? "personnes" : "personne"}
+        </p>
+        <h1 className="font-serif text-3xl font-medium tracking-[-0.02em] text-[#141413] md:text-4xl">
+          Liste de courses
+        </h1>
+      </header>
+
       {error && (
-        <div className="rounded-2xl border border-[#DC2626]/25 bg-[#FEF2F2] p-4 text-sm font-medium text-[#DC2626]">
+        <div className="border-l-2 border-[#B43E2F] pl-4 text-sm font-medium text-[#B43E2F]">
           {error}
         </div>
       )}
 
       {loading && (
-        <div className="rounded-2xl border border-[#ECEAE4] bg-white p-6 text-center text-sm text-[#71717A] shadow-sm">
-          Calcul de la liste chez {config.store} pour {config.persons} personne(s)...
+        <div className="py-8 text-sm text-[#6B6860]">
+          Calcul des quantités chez {config.store}
         </div>
       )}
 
       {data && (
         <>
-          {/* Budget Summary Card */}
-          <div className="rounded-2xl border border-[#ECEAE4] bg-white p-5 shadow-sm sm:p-6">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+          {/* Budget Summary + Thin Progress Bar */}
+          <section className="space-y-4 border-y border-[#E4E0D8] py-6">
+            <div className="flex flex-wrap items-baseline justify-between gap-3">
               <div>
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#71717A]">
-                  Total estimé · {data.store} · {data.persons} pers.
-                </div>
-                <div className="mt-1 text-2xl font-extrabold text-[#18181B]">
+                <div className="text-xs uppercase tracking-wider text-[#6B6860]">Total estimé</div>
+                <div className="mt-1 font-serif text-3xl font-medium tabular-nums text-[#141413]">
                   {data.total_cost.toFixed(2).replace(".", ",")} €{" "}
-                  <span className="text-sm font-medium text-[#71717A]">
-                    / {data.weekly_budget.toFixed(0)} €
+                  <span className="font-sans text-sm font-normal text-[#6B6860]">
+                    / {data.weekly_budget.toFixed(2).replace(".", ",")} €
                   </span>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
-                <span
-                  className={`rounded-full px-3.5 py-1 text-xs font-bold ${
-                    data.is_over_budget
-                      ? "bg-[#FEF2F2] text-[#DC2626]"
-                      : "bg-[#EDF4F0] text-[#1B4332]"
-                  }`}
-                >
-                  {data.is_over_budget
-                    ? `Dépassement de ${Math.abs(data.remaining_budget)
-                        .toFixed(2)
-                        .replace(".", ",")} €`
-                    : `Reste ${data.remaining_budget.toFixed(2).replace(".", ",")} €`}
-                </span>
-              </div>
+              <span
+                className={`text-xs font-medium tabular-nums ${
+                  data.is_over_budget ? "text-[#B43E2F]" : "text-[#1F3A2E]"
+                }`}
+              >
+                {data.is_over_budget
+                  ? `+${Math.abs(data.remaining_budget).toFixed(2).replace(".", ",")} € vs budget`
+                  : `${data.remaining_budget.toFixed(2).replace(".", ",")} € restants`}
+              </span>
             </div>
 
-            <div className="mt-4 h-2 w-full overflow-hidden rounded-full bg-[#EFECE6]">
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#EFECE5]">
               <div
-                className={`h-full rounded-full transition-all ${
-                  data.is_over_budget ? "bg-[#DC2626]" : "bg-[#1B4332]"
+                className={`h-full rounded-full ${
+                  data.is_over_budget ? "bg-[#B43E2F]" : "bg-[#1F3A2E]"
                 }`}
                 style={{
                   width: `${Math.min(100, Math.round((data.total_cost / data.weekly_budget) * 100))}%`,
                 }}
               />
             </div>
-          </div>
+          </section>
 
           {/* Segmented Tabs + Clear Checkboxes */}
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="grid flex-1 grid-cols-2 rounded-full border border-[#ECEAE4] bg-white p-1 shadow-sm sm:max-w-sm">
+            <div className="inline-flex items-center rounded-full border border-[#E4E0D8] bg-[#EFECE5] p-0.5">
               <button
                 type="button"
                 onClick={() => setTab("aisle")}
-                className={`flex items-center justify-center gap-1.5 rounded-full py-2 text-xs font-semibold transition sm:text-sm ${
+                className={`rounded-full px-4 py-1.5 text-xs font-medium transition-colors duration-150 ${
                   tab === "aisle"
-                    ? "bg-[#1B4332] text-white"
-                    : "text-[#71717A] hover:text-[#18181B]"
+                    ? "bg-[#FFFFFF] text-[#141413] shadow-sm"
+                    : "text-[#6B6860] hover:text-[#141413]"
                 }`}
               >
-                <Layers className="h-3.5 w-3.5" />
                 Par rayon
               </button>
               <button
                 type="button"
                 onClick={() => setTab("recipe")}
-                className={`flex items-center justify-center gap-1.5 rounded-full py-2 text-xs font-semibold transition sm:text-sm ${
+                className={`rounded-full px-4 py-1.5 text-xs font-medium transition-colors duration-150 ${
                   tab === "recipe"
-                    ? "bg-[#1B4332] text-white"
-                    : "text-[#71717A] hover:text-[#18181B]"
+                    ? "bg-[#FFFFFF] text-[#141413] shadow-sm"
+                    : "text-[#6B6860] hover:text-[#141413]"
                 }`}
               >
-                <ListChecks className="h-3.5 w-3.5" />
                 Par recette
               </button>
             </div>
@@ -185,30 +190,29 @@ export default function ShoppingListScreen({
               <button
                 type="button"
                 onClick={() => setCheckedItems({})}
-                className="inline-flex items-center gap-1.5 rounded-full border border-[#ECEAE4] bg-white px-3.5 py-2 text-xs font-semibold text-[#71717A] hover:text-[#18181B]"
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#6B6860] hover:text-[#141413]"
               >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Tout décocher
+                <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.5} />
+                <span>Tout décocher</span>
               </button>
             )}
           </div>
 
           {/* Tab 1: Par rayon */}
           {tab === "aisle" && (
-            <div className="space-y-4">
+            <div className="space-y-10">
               {data.by_aisle.map((group) => (
-                <section
-                  key={group.aisle}
-                  className="overflow-hidden rounded-2xl border border-[#ECEAE4] bg-white shadow-sm"
-                >
-                  <div className="flex items-center justify-between border-b border-[#F3F1EB] bg-[#FAF9F6] px-5 py-3">
-                    <h3 className="text-sm font-bold text-[#18181B]">{group.aisle}</h3>
-                    <span className="text-xs font-bold text-[#1B4332]">
+                <section key={group.aisle} className="space-y-2">
+                  <div className="flex items-baseline justify-between border-b border-[#E4E0D8] pb-2">
+                    <h2 className="font-serif text-xl font-medium tracking-[-0.02em] text-[#141413]">
+                      {group.aisle}
+                    </h2>
+                    <span className="text-xs font-medium tabular-nums text-[#6B6860]">
                       {group.subtotal_cost.toFixed(2).replace(".", ",")} €
                     </span>
                   </div>
 
-                  <ul className="divide-y divide-[#F3F1EB]">
+                  <ul className="divide-y divide-[#E4E0D8]">
                     {group.items.map((item) => {
                       const key = `aisle-${item.ingredient_id}`;
                       const checked = Boolean(checkedItems[key]);
@@ -217,45 +221,36 @@ export default function ShoppingListScreen({
                           <button
                             type="button"
                             onClick={() => toggleCheck(key)}
-                            className="flex min-h-[56px] w-full items-center justify-between gap-3 px-5 py-3 text-left transition active:bg-[#FAF9F6]"
+                            className="flex min-h-[3.5rem] w-full items-center justify-between gap-4 py-3 text-left transition-opacity duration-150"
                           >
                             <div className="flex items-center gap-3.5">
                               <span
-                                className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border transition ${
+                                className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border transition-colors duration-150 ${
                                   checked
-                                    ? "border-[#1B4332] bg-[#1B4332] text-white"
-                                    : "border-[#D6D3CB] bg-white"
+                                    ? "border-[#1F3A2E] bg-[#1F3A2E] text-[#F7F5F0]"
+                                    : "border-[#E4E0D8] bg-[#FFFFFF]"
                                 }`}
                               >
-                                {checked && <Check className="h-3.5 w-3.5" />}
+                                {checked && <Check className="h-3.5 w-3.5" strokeWidth={1.75} />}
                               </span>
-                              {item.image_url && (
-                                <img
-                                  src={item.image_url}
-                                  alt={item.name}
-                                  className={`h-9 w-9 rounded-full object-cover ring-1 ring-[#ECEAE4] ${
-                                    checked ? "opacity-45 grayscale" : ""
-                                  }`}
-                                />
-                              )}
                               <span
-                                className={`text-sm font-semibold ${
-                                  checked ? "text-[#A1A1AA] line-through" : "text-[#18181B]"
+                                className={`text-sm font-medium transition-colors duration-150 ${
+                                  checked ? "text-[#6B6860] line-through" : "text-[#141413]"
                                 }`}
                               >
                                 {item.name}
                               </span>
                             </div>
 
-                            <div className="text-right">
+                            <div className="text-right tabular-nums">
                               <div
-                                className={`text-sm font-bold ${
-                                  checked ? "text-[#A1A1AA]" : "text-[#18181B]"
+                                className={`text-sm font-medium ${
+                                  checked ? "text-[#6B6860]" : "text-[#141413]"
                                 }`}
                               >
                                 {formatGrams(item.total_grams)}
                               </div>
-                              <div className="text-xs text-[#71717A]">
+                              <div className="text-xs text-[#6B6860]">
                                 {item.estimated_cost.toFixed(2).replace(".", ",")} €
                               </div>
                             </div>
@@ -271,23 +266,24 @@ export default function ShoppingListScreen({
 
           {/* Tab 2: Par recette */}
           {tab === "recipe" && (
-            <div className="space-y-4">
+            <div className="space-y-10">
               {data.by_recipe.map((rec) => (
-                <section
-                  key={rec.recipe_id}
-                  className="overflow-hidden rounded-2xl border border-[#ECEAE4] bg-white shadow-sm"
-                >
-                  <div className="flex items-center justify-between border-b border-[#F3F1EB] bg-[#FAF9F6] px-5 py-3">
+                <section key={rec.recipe_id} className="space-y-2">
+                  <div className="flex items-baseline justify-between border-b border-[#E4E0D8] pb-2">
                     <div>
-                      <h3 className="text-sm font-bold text-[#18181B]">{rec.title}</h3>
-                      <span className="text-xs text-[#71717A]">{rec.portions} portions au total</span>
+                      <h2 className="font-serif text-xl font-medium tracking-[-0.02em] text-[#141413]">
+                        {rec.title}
+                      </h2>
+                      <span className="text-xs tabular-nums text-[#6B6860]">
+                        {rec.portions} portions
+                      </span>
                     </div>
-                    <span className="text-xs font-bold text-[#1B4332]">
+                    <span className="text-xs font-medium tabular-nums text-[#6B6860]">
                       {rec.subtotal_cost.toFixed(2).replace(".", ",")} €
                     </span>
                   </div>
 
-                  <ul className="divide-y divide-[#F3F1EB]">
+                  <ul className="divide-y divide-[#E4E0D8]">
                     {rec.items.map((item) => {
                       const key = `rec-${rec.recipe_id}-${item.ingredient_id}`;
                       const checked = Boolean(checkedItems[key]);
@@ -296,36 +292,36 @@ export default function ShoppingListScreen({
                           <button
                             type="button"
                             onClick={() => toggleCheck(key)}
-                            className="flex min-h-[54px] w-full items-center justify-between gap-3 px-5 py-2.5 text-left transition active:bg-[#FAF9F6]"
+                            className="flex min-h-[3.5rem] w-full items-center justify-between gap-4 py-3 text-left transition-opacity duration-150"
                           >
                             <div className="flex items-center gap-3.5">
                               <span
-                                className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border transition ${
+                                className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border transition-colors duration-150 ${
                                   checked
-                                    ? "border-[#1B4332] bg-[#1B4332] text-white"
-                                    : "border-[#D6D3CB] bg-white"
+                                    ? "border-[#1F3A2E] bg-[#1F3A2E] text-[#F7F5F0]"
+                                    : "border-[#E4E0D8] bg-[#FFFFFF]"
                                 }`}
                               >
-                                {checked && <Check className="h-3.5 w-3.5" />}
+                                {checked && <Check className="h-3.5 w-3.5" strokeWidth={1.75} />}
                               </span>
                               <span
-                                className={`text-sm font-semibold ${
-                                  checked ? "text-[#A1A1AA] line-through" : "text-[#18181B]"
+                                className={`text-sm font-medium transition-colors duration-150 ${
+                                  checked ? "text-[#6B6860] line-through" : "text-[#141413]"
                                 }`}
                               >
                                 {item.name}
                               </span>
                             </div>
 
-                            <div className="text-right">
+                            <div className="text-right tabular-nums">
                               <div
-                                className={`text-sm font-bold ${
-                                  checked ? "text-[#A1A1AA]" : "text-[#18181B]"
+                                className={`text-sm font-medium ${
+                                  checked ? "text-[#6B6860]" : "text-[#141413]"
                                 }`}
                               >
                                 {formatGrams(item.total_grams)}
                               </div>
-                              <div className="text-xs text-[#71717A]">
+                              <div className="text-xs text-[#6B6860]">
                                 {item.estimated_cost.toFixed(2).replace(".", ",")} €
                               </div>
                             </div>
